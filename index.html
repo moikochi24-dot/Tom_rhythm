@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Tom Rhythm:lite</title>
+    <style>
+        :root { --accent: #2ed573; --yellow: #fed330; }
+        * { box-sizing: border-box; touch-action: none; -webkit-tap-highlight-color: transparent; user-select: none; }
+        body { background: #000; margin: 0; overflow: hidden; font-family: sans-serif; color: #fff; height: 100vh; }
+
+        /* Background Foto Kadal */
+        #global-bg { position: fixed; inset: 0; background: url('1000626596.jpg') center/cover no-repeat; z-index: -2; }
+        #bg-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); z-index: -1; }
+
+        /* Menu Utama */
+        #menu-screen { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; padding: 20px; align-items: center; justify-content: center; text-align: center; }
+        #song-list { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 60vh; }
+        .song-card { background: rgba(0,0,0,0.8); border: 1px solid rgba(255,255,255,0.1); padding: 15px; border-radius: 10px; border-left: 6px solid var(--accent); }
+
+        /* Game UI */
+        #game-container { display: none; width: 100vw; height: 100vh; position: relative; }
+        canvas { width: 100%; height: 100%; display: block; }
+        
+        /* Progress Bar Kuning di Atas */
+        #progress-container { position: absolute; top: 0; width: 100%; height: 5px; background: rgba(255,255,255,0.1); z-index: 60; }
+        #progress-bar { height: 100%; width: 0%; background: var(--yellow); box-shadow: 0 0 10px var(--yellow); }
+
+        #pause-btn { position: absolute; top: 15px; right: 15px; width: 45px; height: 45px; background: rgba(0,0,0,0.5); border: 1px solid #666; color: #fff; border-radius: 50%; font-weight: bold; z-index: 50; }
+        
+        /* Menu Pause Resume & Quit */
+        #pause-overlay { 
+            display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); 
+            z-index: 200; flex-direction: column; align-items: center; justify-content: center; backdrop-filter: blur(5px);
+        }
+        .menu-btn { width: 200px; padding: 15px; margin: 10px; border-radius: 30px; border: none; font-weight: bold; font-size: 16px; }
+        #resume-btn { background: var(--accent); color: #000; }
+        #quit-btn { background: #444; color: #fff; }
+        
+        #judgement { position: absolute; top: 55%; width: 100%; text-align: center; font-size: 40px; font-weight: bold; opacity: 0; pointer-events: none; }
+        #combo-num { position: absolute; top: 30%; width: 100%; text-align: center; font-size: 60px; font-weight: bold; pointer-events: none; color: rgba(255,255,255,0.4); }
+    </style>
+</head>
+<body>
+
+    <div id="global-bg"></div>
+    <div id="bg-overlay"></div>
+
+    <div id="menu-screen">
+        <h1 style="color:var(--accent); text-shadow: 0 0 15px var(--accent);">TOM RHYTHM</h1>
+        <p style="margin-bottom: 20px;">Pilih lagu untuk memulai:</p>
+        <div id="song-list"></div>
+    </div>
+
+    <div id="game-container">
+        <div id="progress-container"><div id="progress-bar"></div></div>
+        <button id="pause-btn" onclick="togglePause()">II</button>
+        
+        <div id="pause-overlay">
+            <h2 style="font-size: 32px; margin-bottom: 20px;">GAME PAUSED</h2>
+            <button class="menu-btn" id="resume-btn" onclick="togglePause()">RESUME</button>
+            <button class="menu-btn" id="quit-btn" onclick="location.reload()">QUIT</button>
+        </div>
+
+        <div id="combo-num"></div>
+        <div id="judgement">PERFECT</div>
+        <canvas id="gameCanvas"></canvas>
+    </div>
+
+<script>
+    // --- SUARA KLIK (WEB AUDIO API) ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playClickSound() {
+        if(audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(600, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + 0.1);
+        gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    let hitZoneY;
+
+    const library = [
+        { title: "Bad Apple!!", url: "badapple.mp3", bpm: 138, color: "#ffffff" },
+        { title: "Idol", url: "idol.mp3", bpm: 166, color: "#a55eea" },
+        { title: "Hikaru Nara", url: "hikarunara.mp3", bpm: 160, color: "#fed330" },
+        { title: "Rude (H2H)", url: "rude.mp3", bpm: 155, color: "#eb4d4b" },
+        { title: "Psycho", url: "psycho.mp3", bpm: 128, color: "#ff1a1a" } 
+    ];
+
+    let gameActive = false, isPaused = false, bgMusic, startTime, pauseStart = 0;
+    let chart = [], activeNotes = [], particles = [];
+    let combo = 0, currentAccent = "#2ed573";
+
+    function initMenu() {
+        const list = document.getElementById("song-list");
+        library.forEach(song => {
+            const card = document.createElement('div');
+            card.className = 'song-card';
+            card.style.borderLeftColor = song.color;
+            card.innerHTML = `<b>${song.title}</b><br><small>${song.bpm} BPM</small>`;
+            card.onclick = () => startGame(song);
+            list.appendChild(card);
+        });
+    }
+
+    function startGame(song) {
+        currentAccent = song.color;
+        document.documentElement.style.setProperty('--accent', song.color);
+        bgMusic = new Audio(song.url);
+        bgMusic.play().then(() => {
+            gameActive = true;
+            startTime = performance.now();
+            chart = generateChart(song.bpm, bgMusic.duration || 210);
+            document.getElementById("menu-screen").style.display = "none";
+            document.getElementById("game-container").style.display = "block";
+            resize();
+            update();
+        }).catch(() => alert("Musik tidak ditemukan!"));
+    }
+
+    function generateChart(bpm, duration) {
+        let c = [];
+        const interval = 60 / bpm;
+        for (let t = 3.0; t < duration - 2; t += interval) {
+            if (Math.random() > 0.4) c.push({ lane: Math.floor(Math.random()*4), time: t, hit: false });
+        }
+        return c;
+    }
+
+    function update() {
+        if (!gameActive || isPaused) return;
+        const now = (performance.now() - startTime) / 1000;
+        
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // Progress Bar Kuning
+        if(bgMusic.duration) document.getElementById("progress-bar").style.width = (now / bgMusic.duration * 100) + "%";
+
+        // GARIS-GARIS GRID (VERTIKAL)
+        ctx.strokeStyle = "rgba(255,255,255,0.15)";
+        ctx.lineWidth = 1;
+        for(let i=0; i<=4; i++) {
+            let x = (i / 4) * canvas.width;
+            ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+        }
+
+        // Target Line
+        ctx.strokeStyle = currentAccent;
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(0, hitZoneY); ctx.lineTo(canvas.width, hitZoneY); ctx.stroke();
+
+        while (chart.length > 0 && chart[0].time <= now + 1.2) activeNotes.push({...chart.shift()});
+
+        for (let i = activeNotes.length - 1; i >= 0; i--) {
+            let n = activeNotes[i];
+            const y = hitZoneY - ((n.time - now) * (hitZoneY / 0.85));
+            const x = (n.lane + 0.5) * (canvas.width / 4);
+            const r = (canvas.width / 10);
+
+            if (!n.hit) {
+                // Tuts Kadal
+                ctx.fillStyle = (currentAccent === "#ff1a1a") ? "#200" : currentAccent;
+                ctx.strokeStyle = (currentAccent === "#ff1a1a") ? "#f00" : "#fff";
+                ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.ellipse(x, y, r, r/1.5, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+
+                // Mata
+                ctx.fillStyle = "#fff";
+                ctx.beginPath(); ctx.arc(x-r/3, y-r/10, r/5, 0, 7); ctx.arc(x+r/3, y-r/10, r/5, 0, 7); ctx.fill();
+            }
+
+            if (!n.hit && now > n.time + 0.15) {
+                showJudge("MISS", "#ff4757");
+                activeNotes.splice(i, 1);
+            }
+        }
+
+        // Partikel
+        for(let i = particles.length - 1; i >= 0; i--) {
+            let p = particles[i];
+            p.x += p.vx; p.y += p.vy; p.vy += 0.5; p.life -= 0.04;
+            ctx.fillStyle = currentAccent; ctx.globalAlpha = p.life;
+            ctx.fillRect(p.x, p.y, 5, 5);
+            if(p.life <= 0) particles.splice(i, 1);
+        }
+        ctx.globalAlpha = 1;
+
+        requestAnimationFrame(update);
+    }
+
+    function togglePause() {
+        isPaused = !isPaused;
+        const overlay = document.getElementById("pause-overlay");
+        if(isPaused) {
+            bgMusic.pause();
+            pauseStart = performance.now();
+            overlay.style.display = "flex";
+        } else {
+            startTime += (performance.now() - pauseStart);
+            bgMusic.play();
+            overlay.style.display = "none";
+            update();
+        }
+    }
+
+    function showJudge(txt, col) {
+        const el = document.getElementById("judgement");
+        el.innerText = txt; el.style.color = col; el.style.opacity = 1;
+        if(txt !== "MISS") combo++; else combo = 0;
+        document.getElementById("combo-num").innerText = combo > 0 ? combo : "";
+        setTimeout(() => el.style.opacity = 0, 200);
+    }
+
+    window.addEventListener("pointerdown", e => {
+        if(!gameActive || isPaused) return;
+        const now = (performance.now() - startTime) / 1000;
+        const lane = Math.floor(e.clientX / (canvas.width / 4));
+        activeNotes.forEach(n => {
+            if (n.lane === lane && !n.hit && Math.abs(now - n.time) < 0.15) {
+                n.hit = true;
+                playClickSound(); // EFEK KLIK
+                showJudge("PERFECT", "#00d4ff");
+                for(let i=0; i<8; i++) particles.push({ x: e.clientX, y: hitZoneY, vx: (Math.random()-0.5)*12, vy: -Math.random()*12, life: 1.0 });
+            }
+        });
+    });
+
+    function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; hitZoneY = canvas.height * 0.85; }
+    window.addEventListener("resize", resize);
+    window.onload = initMenu;
+</script>
+</body>
+</html>
